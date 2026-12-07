@@ -93,6 +93,12 @@ export default (parseResult) => {
                     cp.x -= block.x
                     cp.y -= block.y
                   })
+                  if (be2.fitPoints) {
+                    be2.fitPoints.forEach((fp) => {
+                      fp.x -= block.x
+                      fp.y -= block.y
+                    })
+                  }
                   break
                 }
               }
