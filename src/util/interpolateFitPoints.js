@@ -1,20 +1,47 @@
 /**
- * Cubic B-spline interpolation of SPLINE fit points.
+ * Turn SPLINE fit points into control points and knots.
  *
- * Some exporters (e.g. ezdxf, Onshape) write SPLINEs that only have fit
- * points (codes 11/21/31) and optional end tangents (12/22/32, 13/23/33), with
- * no control points or knots. This builds a clamped cubic B-spline that passes
- * through the fit points, using chord-length parameters on [0, 1]. Each end
- * uses the given tangent direction, or a natural end (zero second derivative)
- * when there is none, as CAD programs do.
+ * WHAT IS THIS FOR?
+ * A DXF SPLINE can be stored in two ways:
+ *   - Control points + knots (group codes 10/20/30 and 40). The curve is
+ *     "pulled toward" the control points but usually does not touch them.
+ *     This is what the rest of this library knows how to draw.
+ *   - Fit points (codes 11/21/31): points the curve must pass THROUGH, plus an
+ *     optional direction at each end (codes 12/22/32 and 13/23/33).
+ * Some programs (e.g. ezdxf, Onshape) only write fit points. This function
+ * works out the control points and knots of a smooth curve that passes
+ * through every fit point, so those splines can be drawn like any other.
  *
- * Returns { degree, knots, controlPoints }.
+ * HOW IT WORKS, IN PLAIN TERMS
+ *   1. Remove repeated points (a point listed twice in a row).
+ *   2. Decide WHEN along the curve each fit point is reached, as a number from
+ *      0 (start) to 1 (end), in proportion to the distance between points.
+ *      This is called chord-length parameterisation.
+ *   3. Build the knot list from those numbers. Knots mark where each piece of
+ *      the curve starts and ends.
+ *   4. Write one equation per requirement: "start here", "pass through this
+ *      point" (one per fit point), "end here", and one extra rule at each
+ *      end: either "leave in this direction" when the file gives a tangent,
+ *      or "don't bend at the very end" when it doesn't.
+ *   5. Solve those equations. The answers are the control points.
+ *
+ * The curve is always cubic (degree 3), which is the usual choice in CAD for
+ * smooth curves through points. The method is the standard "global curve
+ * interpolation" from The NURBS Book (Piegl & Tiller, 2nd ed., section 9.2).
+ *
+ * @param {Array<{x, y, z}>} fitPoints Points the curve must pass through
+ * @param {{x, y, z}} [startTangent] Direction the curve leaves the first point
+ * @param {{x, y, z}} [endTangent] Direction the curve arrives at the last point
+ * @returns {{degree: number, knots: number[], controlPoints: Array<{x, y, z}>}}
+ * @throws If there are fewer than two distinct fit points
  */
 export default function interpolateFitPoints(
   fitPoints,
   startTangent,
   endTangent,
 ) {
+  // Step 1: copy the points, skipping any point that repeats the one before
+  // it. Two identical points in a row would make the equations unsolvable.
   const Q = []
   fitPoints.forEach((p) => {
     const q = { x: p.x, y: p.y, z: p.z || 0 }
@@ -23,19 +50,28 @@ export default function interpolateFitPoints(
   const n = Q.length
   if (n < 2) throw new Error('A spline needs at least two distinct fit points')
 
+  // Step 2: give each fit point a position u along the curve, from 0 to 1,
+  // based on how far it is from the start (measured point to point).
   let chordLength = 0
   for (let i = 1; i < n; i++) chordLength += dist(Q[i], Q[i - 1])
   const u = [0]
   for (let i = 1; i < n; i++) {
     u.push(u[i - 1] + dist(Q[i], Q[i - 1]) / chordLength)
   }
-  u[n - 1] = 1
+  u[n - 1] = 1 // Exactly 1, removing any rounding error from the sum
 
+  // Step 3: the knot list. Four 0s and four 1s at the ends make the curve
+  // start exactly on the first point and end exactly on the last; the values in
+  // between are the positions of the inner fit points.
   const degree = 3
   const knots = [0, 0, 0, 0].concat(u.slice(1, n - 1), [1, 1, 1, 1])
   const t = knots
   const m = n + 2 // Number of control points
 
+  // Step 4: build the equations, one row per requirement. Each row says
+  // "this mix of control points must equal this value". A row is stored as a
+  // Map from control point number to how much it counts, so mostly-empty rows
+  // take little memory.
   // Rows in this order keep every nonzero of row r within columns r - 1 to
   // r + 2, so the system is banded
   const A = []
@@ -103,6 +139,7 @@ export default function interpolateFitPoints(
   }
   addRow([[m - 1, 1]], coords(Q[n - 1]))
 
+  // Step 5: solve the equations. Each answer row is one control point.
   const P = solve(A, B)
   return {
     degree,
@@ -112,6 +149,10 @@ export default function interpolateFitPoints(
 }
 
 /**
+ * How much each nearby control point counts at position u along the curve.
+ * At any point on a cubic curve only four control points have an effect; this
+ * returns those four weights, which always add up to 1.
+ *
  * Nonzero basis functions at u in knot span `span` (The NURBS Book, A2.2)
  */
 function basisFunctions(span, u, degree, knots) {
@@ -133,6 +174,12 @@ function basisFunctions(span, u, degree, knots) {
 }
 
 /**
+ * Solve the equations built above, the same way you would by hand: use each
+ * row to cancel one unknown from the row below it, then work back up from the
+ * last row to find each unknown in turn. Each row only involves a few
+ * neighbouring control points, so only two rows ever need comparing, and the
+ * work grows in step with the number of fit points.
+ *
  * Gaussian elimination with partial pivoting for a banded system whose row r
  * has nonzeros only in columns r - 1 and up, stored sparsely so memory and
  * time grow linearly with the number of rows. B holds several right-hand
@@ -175,18 +222,26 @@ function solve(A, B) {
   return X
 }
 
+/** True if a tangent was given and points somewhere (not zero length) */
 function isUsableTangent(a) {
   return Boolean(a) && norm(a) > 0 && isFinite(norm(a))
 }
 
+/** Straight-line distance between two points */
 function dist(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0))
 }
 
+/** Length of a direction */
 function norm(a) {
   return Math.hypot(a.x, a.y, a.z || 0)
 }
 
+/**
+ * Stretch a direction to a given length. The file gives only the tangent's
+ * direction; its length is set to the curve's total length, which roughly matches
+ * how fast the curve travels when its position runs from 0 to 1.
+ */
 function scaleTo(a, length) {
   const s = length / norm(a)
   return [a.x * s, a.y * s, (a.z || 0) * s]

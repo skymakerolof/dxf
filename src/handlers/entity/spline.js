@@ -3,6 +3,16 @@ import interpolateFitPoints from '../../util/interpolateFitPoints'
 
 export const TYPE = 'SPLINE'
 
+/**
+ * Read a SPLINE entity from its list of [group code, value] pairs.
+ *
+ * Most splines store control points (10/20/30) and knots (40), which is what
+ * the drawing code needs. Some store only fit points (11/21/31), the points
+ * the curve passes through, plus optional end directions (12/22/32 and
+ * 13/23/33). Fit points and directions are kept on the entity, and when a
+ * spline has no control points at all, they are worked out from the fit
+ * points at the end (see addControlPointsFromFitPoints).
+ */
 export const process = (tuples) => {
   let controlPoint
   let fitPoint
@@ -109,8 +119,14 @@ export const process = (tuples) => {
 
 /**
  * Some exporters (e.g. ezdxf, Onshape) write SPLINEs with fit points only and
- * no control points or knots. Interpolate a cubic B-spline through the fit
- * points so the spline can be rendered like any other.
+ * no control points or knots, so there was nothing to draw. This fills in the
+ * missing control points and knots with a smooth curve through the fit points,
+ * so the spline can be drawn like any other.
+ *
+ * It does nothing when the spline already has control points (for example,
+ * everything AutoCAD writes), so existing files are unaffected. If the fit
+ * points can't make a curve (for example, they are all the same point), the
+ * spline is left exactly as it was read.
  */
 const addControlPointsFromFitPoints = (entity) => {
   if (entity.controlPoints.length > 0) return entity
