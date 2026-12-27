@@ -95,6 +95,30 @@ export default (parseResult) => {
                   })
                   break
                 }
+                case 'POINT':
+                case 'MTEXT': {
+                  be2.x -= block.x
+                  be2.y -= block.y
+                  break
+                }
+                case 'TEXT': {
+                  // x is mirrored when the extrusion is (0, 0, -1)
+                  const baseX = be2.extrusionZ === -1 ? -block.x : block.x
+                  be2.x -= baseX
+                  be2.y -= block.y
+                  // The alignment point is optional
+                  if (be2.x2 !== undefined) be2.x2 -= baseX
+                  if (be2.y2 !== undefined) be2.y2 -= block.y
+                  break
+                }
+                case 'INSERT': {
+                  // A nested block is positioned relative to the base point
+                  // of the block that contains it. x is mirrored when the
+                  // extrusion is (0, 0, -1)
+                  be2.x -= be2.extrusionZ === -1 ? -block.x : block.x
+                  be2.y -= block.y
+                  break
+                }
               }
               return be2
             })
