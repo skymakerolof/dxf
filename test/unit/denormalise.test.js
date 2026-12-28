@@ -2,7 +2,8 @@ import fs from 'fs'
 import { join } from 'path'
 import expect from 'expect'
 
-import { parseString, denormalise } from '../../src'
+import { parseString, denormalise, toPolylines } from '../../src'
+import applyTransforms from '../../src/applyTransforms'
 
 describe('Denormalise', () => {
   it('top-level entities', () => {
@@ -111,5 +112,37 @@ describe('Denormalise', () => {
       scaleZ: 0,
       rotation: 120,
     })
+  })
+
+  it('applies the base point of every block that contains an entity', () => {
+    // Block INNER has its base point at 5,5 and OUTER at 100,0
+    const contents = fs.readFileSync(
+      join(__dirname, '../resources/nested-block-base-point.dxf'),
+      'utf-8',
+    )
+    const parsed = parseString(contents)
+
+    const { polylines } = toPolylines(parsed)
+    const lines = polylines.map((p) => p.vertices).filter((v) => v.length)
+    expect(lines).toEqual([
+      // OUTER at 0,0
+      [
+        [0, 0],
+        [10, 0],
+      ],
+      // The same block, inserted in OUTER with extrusion 0,0,-1
+      [
+        [20, 20],
+        [10, 20],
+      ],
+    ])
+
+    const position = (type) => {
+      const e = denormalise(parsed).find((e) => e.type === type)
+      return applyTransforms([[e.x, e.y]], e.transforms)[0]
+    }
+    expect(position('TEXT')).toEqual([0, 5])
+    expect(position('MTEXT')).toEqual([1, 6])
+    expect(position('POINT')).toEqual([2, 7])
   })
 })
